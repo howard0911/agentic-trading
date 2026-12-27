@@ -59,6 +59,7 @@ class CexMarketSnapshot:
     fear_greed_value: int | None = None
     fear_greed_label: str | None = None
     news_headlines: tuple[str, ...] = field(default_factory=tuple)
+    sec_intel: str | None = None
 
 
 def compute_ema(values: list[float], period: int) -> float:

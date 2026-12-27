@@ -17,6 +17,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from adapters.alpaca_stock_plugin import AlpacaStockPlugin
 from adapters.cex_plugin import CexPlugin
+from adapters.edgar_plugin import EdgarIntelPlugin
 from adapters.kalshi_plugin import KalshiPlugin
 from adapters.models import (
     ExecutionMode,
@@ -62,6 +63,7 @@ class Settings(BaseSettings):
     cex_api_secret: str = ""
     alpaca_api_key: str = ""
     alpaca_api_secret: str = ""
+    edgar_identity: str = ""
     live_trading_confirm: str = ""
     polymarket_enabled: bool = True
     prediction_provider: Literal["polymarket", "kalshi"] = "polymarket"
@@ -160,6 +162,7 @@ if settings.broker_provider == "alpaca" and settings.alpaca_api_key.strip() and 
         api_key=settings.alpaca_api_key,
         api_secret=settings.alpaca_api_secret,
         is_live=(settings.trading_mode == TradingMode.LIVE),
+        edgar=EdgarIntelPlugin(settings.edgar_identity),
     )
 
 runner: LiveCexOrchestrator | MockMultiAgentRunner

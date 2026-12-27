@@ -72,6 +72,8 @@ def format_snapshot_prompt(s: CexMarketSnapshot) -> str:
     if s.news_headlines:
         headlines = "\n".join(f"  - {h}" for h in s.news_headlines)
         lines.append(f"Recent Coin News:\n{headlines}")
+    if s.sec_intel:
+        lines.append(s.sec_intel)
     lines.append(f"Min Notional: ${s.min_notional_usd:.2f}")
     return "\n".join(lines)
 

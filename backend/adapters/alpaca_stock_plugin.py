@@ -19,6 +19,7 @@ from adapters.cex_plugin import (
     compute_ema,
     compute_rsi,
 )
+from adapters.edgar_plugin import EdgarIntelPlugin
 from adapters.models import MarketQuote, utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -43,9 +44,11 @@ class AlpacaStockPlugin:
         api_secret: str,
         is_live: bool,
         timeout_sec: float = 15.0,
+        edgar: EdgarIntelPlugin | None = None,
     ) -> None:
         self._api_key = api_key.strip()
         self._api_secret = api_secret.strip()
+        self._edgar = edgar
         self._clock_url = ALPACA_LIVE_CLOCK_URL if is_live else ALPACA_PAPER_CLOCK_URL
         self._client = httpx.AsyncClient(
             timeout=timeout_sec,
@@ -171,12 +174,16 @@ class AlpacaStockPlugin:
     async def fetch_market_snapshot(self, symbol: str) -> CexMarketSnapshot:
         """Build a unified CexMarketSnapshot (15m/1h/4h, ATR, S/R, news) for a US stock."""
         sym = symbol.strip().upper()
-        quotes, bars_15m, bars_1h, bars_4h, headlines = await asyncio.gather(
+        async def _empty_sec() -> None:
+            return None
+
+        quotes, bars_15m, bars_1h, bars_4h, headlines, sec_obj = await asyncio.gather(
             self.fetch_ticker_quotes([sym]),
             self._fetch_bars(sym, "15Min", 60),
             self._fetch_bars(sym, "1Hour", 30),
             self._fetch_bars(sym, "4Hour", 30),
             self._fetch_stock_news(sym, 3),
+            self._edgar.fetch_company_intel(sym) if self._edgar is not None else _empty_sec(),
         )
         if not quotes:
             raise RuntimeError(f"Failed to fetch Alpaca stock snapshot for {sym}")
@@ -236,4 +243,5 @@ class AlpacaStockPlugin:
             resistance_4h=resistance_4h,
             atr_14_pct=atr_14_pct,
             news_headlines=headlines,
+            sec_intel=sec_obj.to_prompt_line() if sec_obj is not None else None,
         )
