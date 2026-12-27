@@ -8,6 +8,8 @@ import time
 
 from adapters.alpaca_stock_plugin import AlpacaStockPlugin, is_us_stock_symbol
 from adapters.cex_plugin import CexPlugin
+from adapters.finviz_screener import FinvizScreenerPlugin
+from adapters.macro_plugin import MacroIntelPlugin
 from adapters.models import (
     ExecutionMode,
     FeedEvent,
@@ -43,6 +45,7 @@ from core.database import Database
 from core.event_bus import EventBus
 from core.notifier import TelegramNotifier
 from core.paper_broker import PaperBroker
+from core.portfolio_optimizer import PortfolioRiskOptimizer
 from core.risk_manager import RiskConfig
 from mock_runner import make_idle_pipeline
 
@@ -79,6 +82,9 @@ class LiveCexOrchestrator:
         cex_trigger_change_pct: float = 0.15,
         stock_plugin: AlpacaStockPlugin | None = None,
         stock_symbols: list[str] | None = None,
+        macro_plugin: MacroIntelPlugin | None = None,
+        finviz_screener: FinvizScreenerPlugin | None = None,
+        portfolio_optimizer: PortfolioRiskOptimizer | None = None,
     ) -> None:
         self._db = db
         self._bus = bus
@@ -86,7 +92,11 @@ class LiveCexOrchestrator:
         self._cex = cex
         self._polymarket = polymarket
         self._stock_plugin = stock_plugin
-        self._stock_symbols = stock_symbols or []
+        self._base_stock_symbols = list(stock_symbols or [])
+        self._stock_symbols = list(self._base_stock_symbols)
+        self._macro_plugin = macro_plugin
+        self._finviz_screener = finviz_screener
+        self._portfolio_optimizer = portfolio_optimizer
         self._llm = llm
         self._notifier = notifier
         self._symbols = symbols
@@ -299,8 +309,15 @@ class LiveCexOrchestrator:
                 except Exception as exc:
                     logger.warning("CEX batch ticker failed", extra={"error": str(exc)})
 
-                if self._stock_plugin is not None and self._stock_symbols:
+                if self._stock_plugin is not None and self._base_stock_symbols:
                     if tick_count % 2 == 0:
+                        if self._finviz_screener is not None and tick_count % 120 == 0:
+                            try:
+                                self._stock_symbols = await self._finviz_screener.fetch_dynamic_symbols(
+                                    self._base_stock_symbols
+                                )
+                            except Exception as exc:
+                                logger.debug("Finviz refresh skipped", extra={"error": str(exc)})
                         try:
                             stock_quotes = await self._stock_plugin.fetch_ticker_quotes(self._stock_symbols)
                             for sq in stock_quotes:

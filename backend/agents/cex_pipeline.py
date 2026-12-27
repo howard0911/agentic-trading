@@ -74,6 +74,8 @@ def format_snapshot_prompt(s: CexMarketSnapshot) -> str:
         lines.append(f"Recent Coin News:\n{headlines}")
     if s.sec_intel:
         lines.append(s.sec_intel)
+    if s.macro_intel:
+        lines.append(s.macro_intel)
     lines.append(f"Min Notional: ${s.min_notional_usd:.2f}")
     return "\n".join(lines)
 
@@ -198,6 +200,10 @@ async def run_cex_symbol_cycle(orch: LiveCexOrchestrator, symbol: str, force: bo
             return
 
         market_context = format_snapshot_prompt(snapshot)
+        if orch._macro_plugin is not None:
+            macro_snap = await orch._macro_plugin.fetch_macro_snapshot()
+            if macro_snap is not None:
+                market_context = f"{market_context}\n{macro_snap.to_prompt_line()}"
 
         # 1. CEX Analyst Agent (isolated ccxt snapshot)
         await orch._set_node(
@@ -272,6 +278,20 @@ async def run_cex_symbol_cycle(orch: LiveCexOrchestrator, symbol: str, force: bo
         balance, initial_balance, daily_cost = await orch._db.get_account_state()
         equity = await orch._broker.compute_equity()
 
+        hrp_hint = ""
+        if orch._portfolio_optimizer is not None:
+            universe = list(orch._symbols) + list(orch._stock_symbols)
+            hrp_w_pct, hrp_size = await orch._portfolio_optimizer.recommend_size_usd(
+                symbol=symbol,
+                symbols=universe,
+                equity_usd=equity,
+            )
+            if hrp_w_pct is not None and hrp_size is not None:
+                hrp_hint = (
+                    f"\nskfolio HRP Risk-Parity Suggestion for {symbol}: "
+                    f"weight={hrp_w_pct:.2f}%, target size_usd≈${hrp_size:.2f}"
+                )
+
         try:
             chief_instruction = (
                 "You are an active, balanced intraday swing Portfolio Manager for a US stock & crypto-proxy desk (long AND short enabled) "
@@ -294,7 +314,7 @@ async def run_cex_symbol_cycle(orch: LiveCexOrchestrator, symbol: str, force: bo
             chief_res = await orch._llm.generate_structured(
                 system_instruction=chief_instruction,
                 user_prompt=(
-                    f"Account equity: ${equity:.2f}, cash: ${balance:.2f}, min_notional: ${snapshot.min_notional_usd:.2f}\n"
+                    f"Account equity: ${equity:.2f}, cash: ${balance:.2f}, min_notional: ${snapshot.min_notional_usd:.2f}{hrp_hint}\n"
                     f"Market:\n{market_context}\n"
                     f"Bull: {bull_res.parsed.argument_zh}\n"
                     f"Bear: {bear_res.parsed.argument_zh}\n"

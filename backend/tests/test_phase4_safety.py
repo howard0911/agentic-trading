@@ -719,6 +719,33 @@ class Phase4SafetyTests(unittest.IsolatedAsyncioTestCase):
             await ab.close()
             await db.close()
 
+    def test_skfolio_hrp_and_macro_snapshot(self) -> None:
+        import numpy as np
+        import pandas as pd
+        from adapters.macro_plugin import MacroSnapshot
+        from core.portfolio_optimizer import compute_hrp_weights_from_returns
+
+        rng = np.random.default_rng(42)
+        returns = pd.DataFrame(
+            {
+                "SPY": rng.normal(0.0005, 0.008, 60),
+                "QQQ": rng.normal(0.0006, 0.011, 60),
+                "TSLA": rng.normal(0.0010, 0.045, 60),
+                "BTC/USDT": rng.normal(0.0010, 0.035, 60),
+            }
+        )
+        weights = compute_hrp_weights_from_returns(returns)
+        self.assertEqual(set(weights.keys()), {"SPY", "QQQ", "TSLA", "BTC/USDT"})
+        self.assertAlmostEqual(sum(weights.values()), 1.0, places=2)
+        # HRP must allocate strictly more weight to low-volatility SPY than high-volatility TSLA
+        self.assertGreater(weights["SPY"], weights["TSLA"])
+
+        snap = MacroSnapshot(source="FRED", vix=27.4, us10y_yield=4.35, fed_funds_rate=4.50)
+        self.assertEqual(snap.regime_label, "RISK_OFF (High Volatility)")
+        line = snap.to_prompt_line()
+        self.assertIn("VIX=27.40", line)
+        self.assertIn("US10Y=4.35%", line)
+
 
 if __name__ == "__main__":
     unittest.main()

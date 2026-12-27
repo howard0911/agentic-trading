@@ -18,7 +18,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from adapters.alpaca_stock_plugin import AlpacaStockPlugin
 from adapters.cex_plugin import CexPlugin
 from adapters.edgar_plugin import EdgarIntelPlugin
+from adapters.finviz_screener import FinvizScreenerPlugin
 from adapters.kalshi_plugin import KalshiPlugin
+from adapters.macro_plugin import MacroIntelPlugin
 from adapters.models import (
     ExecutionMode,
     FeedEvent,
@@ -42,6 +44,7 @@ from core.event_bus import EventBus
 from core.live_broker import LiveBroker
 from core.notifier import TelegramNotifier
 from core.paper_broker import PaperBroker
+from core.portfolio_optimizer import PortfolioRiskOptimizer
 from core.reconciler import ExchangeReconciler
 from core.risk_manager import RiskConfig, evaluate_trade_risk
 from mock_runner import MockMultiAgentRunner
@@ -55,8 +58,8 @@ class Settings(BaseSettings):
     engine_mode: Literal["live_data", "mock"] = "live_data"
     cex_exchange: str = "binanceus"
     cex_symbols: str = "BTC/USDT,ETH/USDT,SOL/USDT,DOGE/USDT,AVAX/USDT,LINK/USDT,XRP/USDT,AAVE/USDT"
-    stock_symbols: str = "SPY,QQQ,NVDA,TSLA,COIN,MSTR,BITI,SH,SQQQ"
-    max_open_positions: int = 5
+    stock_symbols: str = "SPY,QQQ,NVDA,TSLA,COIN,MSTR,AAPL,MSFT,AMZN,META,AMD,PLTR,BITI,SH,SQQQ"
+    max_open_positions: int = 8
     scan_interval_sec: float = 30.0
     cex_trigger_change_pct: float = 0.15
     cex_api_key: str = ""
@@ -64,6 +67,9 @@ class Settings(BaseSettings):
     alpaca_api_key: str = ""
     alpaca_api_secret: str = ""
     edgar_identity: str = ""
+    fred_api_key: str = ""
+    finviz_screener_enabled: bool = True
+    finviz_max_picks: int = 8
     live_trading_confirm: str = ""
     polymarket_enabled: bool = True
     prediction_provider: Literal["polymarket", "kalshi"] = "polymarket"
@@ -165,6 +171,16 @@ if settings.broker_provider == "alpaca" and settings.alpaca_api_key.strip() and 
         edgar=EdgarIntelPlugin(settings.edgar_identity),
     )
 
+macro_plugin = MacroIntelPlugin(settings.fred_api_key)
+finviz_screener = FinvizScreenerPlugin(
+    enabled=settings.finviz_screener_enabled,
+    max_picks=settings.finviz_max_picks,
+)
+portfolio_optimizer = PortfolioRiskOptimizer(
+    max_single_risk_pct=settings.max_single_risk_pct,
+    max_total_exposure_pct=settings.max_total_exposure_pct,
+)
+
 runner: LiveCexOrchestrator | MockMultiAgentRunner
 if settings.engine_mode == "mock":
     runner = MockMultiAgentRunner(db, bus, broker, settings.daily_llm_budget)
@@ -191,6 +207,9 @@ else:
         cex_trigger_change_pct=settings.cex_trigger_change_pct,
         stock_plugin=stock_plugin,
         stock_symbols=stock_symbols,
+        macro_plugin=macro_plugin,
+        finviz_screener=finviz_screener,
+        portfolio_optimizer=portfolio_optimizer,
     )
 
 
