@@ -57,11 +57,11 @@ class Settings(BaseSettings):
     broker_provider: Literal["paper", "alpaca", "ccxt"] = "paper"
     engine_mode: Literal["live_data", "mock"] = "live_data"
     cex_exchange: str = "binanceus"
-    cex_symbols: str = "BTC/USDT,ETH/USDT,SOL/USDT,DOGE/USDT,AVAX/USDT,LINK/USDT,XRP/USDT,AAVE/USDT"
-    stock_symbols: str = "SPY,QQQ,NVDA,TSLA,COIN,MSTR,AAPL,MSFT,AMZN,META,AMD,PLTR,BITI,SH,SQQQ"
-    max_open_positions: int = 8
-    scan_interval_sec: float = 30.0
-    cex_trigger_change_pct: float = 0.15
+    cex_symbols: str = "BTC/USDT,ETH/USDT,SOL/USDT,DOGE/USDT,AVAX/USDT,LINK/USDT,XRP/USDT,AAVE/USDT,LTC/USDT,BCH/USDT,UNI/USDT,SHIB/USDT,PEPE/USDT,DOT/USDT"
+    stock_symbols: str = "SPY,QQQ,NVDA,TSLA,COIN,MSTR,AAPL,MSFT,AMZN,META,AMD,PLTR,TQQQ,SOXL,SOXS,MARA,RIOT,BITI,SH,SQQQ"
+    max_open_positions: int = 15
+    scan_interval_sec: float = 15.0
+    cex_trigger_change_pct: float = 0.10
     cex_api_key: str = ""
     cex_api_secret: str = ""
     alpaca_api_key: str = ""
@@ -87,8 +87,8 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash-lite"
     initial_balance: float = 1000.0
     daily_llm_budget: float = 2.0
-    max_single_risk_pct: float = 10.0
-    max_total_exposure_pct: float = 50.0
+    max_single_risk_pct: float = 5.0
+    max_total_exposure_pct: float = 75.0
     max_daily_loss_pct: float = 5.0
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""

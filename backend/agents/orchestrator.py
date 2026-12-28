@@ -78,8 +78,8 @@ class LiveCexOrchestrator:
         pm_top_limit: int,
         pm_min_liquidity_usd: float,
         risk_config: RiskConfig,
-        scan_interval_sec: float = 30.0,
-        cex_trigger_change_pct: float = 0.15,
+        scan_interval_sec: float = 15.0,
+        cex_trigger_change_pct: float = 0.10,
         stock_plugin: AlpacaStockPlugin | None = None,
         stock_symbols: list[str] | None = None,
         macro_plugin: MacroIntelPlugin | None = None,
@@ -118,7 +118,7 @@ class LiveCexOrchestrator:
         self._scan_count = 0
         self._pm_last_run: dict[str, tuple[float, float]] = {}
         self._cex_last_run: dict[str, float] = {}
-        self._cex_cooldown_sec = 120.0
+        self._cex_cooldown_sec = 60.0
         self._sl_cooldown_until: dict[str, float] = {}
         self._sl_cooldown_sec = 1800.0
         self._pm_cooldown_sec = 1800.0
@@ -286,7 +286,7 @@ class LiveCexOrchestrator:
                 )
                 if can_cex or can_pm:
                     self._scan_count += 1
-                    if can_pm and (not can_cex or self._scan_count % 2 == 0):
+                    if can_pm and (not can_cex or self._scan_count % 3 == 0):
                         pm_ids = list(self.polymarket_quotes.keys())
                         target_id = pm_ids[self._pm_cursor % len(pm_ids)]
                         self._pm_cursor += 1

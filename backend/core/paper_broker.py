@@ -362,29 +362,29 @@ class PaperBroker(Broker):
             pos.entry_price, new_price, pos.size_usd, pos.side
         )
 
-        # Pure-Python Trailing Stop for CEX/Stock positions (ratchet stop_loss in profit direction only)
+        # Pure-Python Fast-Turnover Trailing Stop (+1.2% breakeven lock, +2.5% 1.0% trail)
         new_stop_loss = pos.stop_loss
         trailing_note: str | None = None
         if pos.market == MarketType.CEX and pos.entry_price > 0:
             if is_short:
-                if pnl_pct >= 3.0:
-                    candidate_sl = round(new_price * 1.015, 4)
+                if pnl_pct >= 2.5:
+                    candidate_sl = round(new_price * 1.01, 4)
                     if candidate_sl < pos.stop_loss * 0.999:
                         new_stop_loss = candidate_sl
                         trailing_note = f"{pos.symbol} 空單浮盈 +{pnl_pct:.1f}%，移動停損下調至 ${new_stop_loss:,.4f} 鎖定利潤"
-                elif pnl_pct >= 1.5:
-                    breakeven_sl = round(pos.entry_price * 0.998, 4)
+                elif pnl_pct >= 1.2:
+                    breakeven_sl = round(pos.entry_price * 0.9985, 4)
                     if breakeven_sl < pos.stop_loss * 0.999:
                         new_stop_loss = breakeven_sl
                         trailing_note = f"{pos.symbol} 空單浮盈 +{pnl_pct:.1f}%，停損已下移至成本保本價 ${new_stop_loss:,.4f}"
             elif pos.side == TradeSide.BUY:
-                if pnl_pct >= 3.0:
-                    candidate_sl = round(new_price * 0.985, 4)
+                if pnl_pct >= 2.5:
+                    candidate_sl = round(new_price * 0.99, 4)
                     if candidate_sl > pos.stop_loss * 1.001:
                         new_stop_loss = candidate_sl
                         trailing_note = f"{pos.symbol} 浮盈 +{pnl_pct:.1f}%，移動停損上調至 ${new_stop_loss:,.4f} 鎖定利潤"
-                elif pnl_pct >= 1.5:
-                    breakeven_sl = round(pos.entry_price * 1.002, 4)
+                elif pnl_pct >= 1.2:
+                    breakeven_sl = round(pos.entry_price * 1.0015, 4)
                     if breakeven_sl > pos.stop_loss * 1.001:
                         new_stop_loss = breakeven_sl
                         trailing_note = f"{pos.symbol} 浮盈 +{pnl_pct:.1f}%，停損已上移至成本保本價 ${new_stop_loss:,.4f}"

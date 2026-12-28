@@ -292,21 +292,25 @@ async def run_cex_symbol_cycle(orch: LiveCexOrchestrator, symbol: str, force: bo
                     f"weight={hrp_w_pct:.2f}%, target size_usd≈${hrp_size:.2f}"
                 )
 
+        max_single_pct = orch._risk_config.max_single_risk_pct
+        target_low_pct = round(min(2.5, max_single_pct * 0.5), 1)
+        target_high_pct = round(min(4.5, max_single_pct * 0.9), 1)
         try:
             chief_instruction = (
-                "You are an active, balanced intraday swing Portfolio Manager for a US stock & crypto-proxy desk (long AND short enabled) "
-                "protected by strict deterministic stop-losses and risk caps. "
+                "You are an active high-turnover, small-size swing Portfolio Manager for a US stock & crypto-proxy desk (long AND short enabled) "
+                "focused on many small diversified bets protected by strict stop-losses and trailing stops. "
                 "Decide BUY (go long), SELL (short sell on bearish trend/breakdown), or HOLD. "
-                "Note: BITI (short BTC), SH (short S&P500), and SQQQ (3x short Nasdaq) are inverse ETFs where BUY profits when the market drops. "
-                "Prefer BUY on bullish setups or SELL on bearish breakdowns with >= 1.5x reward/risk using 4%-7% equity size_usd (strictly <= 8% and >= min_notional) "
-                "and clean stop_loss_pct (2%-4%) & take_profit_pct (3.5%-7%). Explain clearly in Traditional Chinese."
+                "Note: BITI (short BTC), SH (short S&P500), SQQQ (3x short Nasdaq), and SOXS (3x short semis) are inverse ETFs where BUY profits when the market drops. "
+                f"Prefer BUY on bullish setups or SELL on bearish breakdowns with >= 1.4x reward/risk using SMALL diversified sizing of {target_low_pct}%-{target_high_pct}% equity size_usd "
+                f"(strictly <= {max_single_pct:.1f}% and >= min_notional) and crisp stop_loss_pct (1.5%-2.8%) & take_profit_pct (2.5%-4.5%) for fast turnover. Explain clearly in Traditional Chinese."
                 if can_short
                 else (
-                    "You are an active, balanced intraday swing Portfolio Manager for a spot crypto & US stock/inverse-ETF desk (long-only account) "
-                    "protected by strict deterministic stop-losses and risk caps. "
-                    "Decide BUY or HOLD ONLY (never SELL). Note: BITI (short BTC), SH (short S&P500), and SQQQ (3x short Nasdaq) are inverse ETFs where BUY profits when crypto/stocks fall! "
-                    "When price shows a reasonable bounce, support hold, or momentum setup with >= 1.5x reward/risk, "
-                    "prefer BUY with a measured 4%-7% equity size_usd (strictly <= 8% and >= min_notional) and a clean stop_loss_pct (2%-4%) & take_profit_pct (3.5%-7%). "
+                    "You are an active high-turnover, small-size swing Portfolio Manager for a spot crypto & US stock/leveraged/inverse-ETF desk (long-only account) "
+                    "focused on many small diversified bets protected by strict stop-losses and trailing stops. "
+                    "Decide BUY or HOLD ONLY (never SELL). Note: BITI (short BTC), SH (short S&P500), SQQQ (3x short Nasdaq), and SOXS (3x short semis) are inverse ETFs where BUY profits when crypto/stocks fall! "
+                    "When price shows a reasonable bounce, support hold, or momentum setup with >= 1.4x reward/risk, "
+                    f"prefer BUY with SMALL diversified sizing of {target_low_pct}%-{target_high_pct}% equity size_usd (strictly <= {max_single_pct:.1f}% and >= min_notional) "
+                    "and crisp stop_loss_pct (1.5%-2.8%) & take_profit_pct (2.5%-4.5%) for fast turnover. "
                     "Only choose HOLD when price is breaking down sharply or right below heavy resistance. "
                     "Explain clearly in Traditional Chinese."
                 )
@@ -350,12 +354,12 @@ async def run_cex_symbol_cycle(orch: LiveCexOrchestrator, symbol: str, force: bo
             )
             return
 
-        # 4. Pure-Python Deterministic RiskManager + ATR Anti-Wick SL & Realistic TP
+        # 4. Pure-Python Deterministic RiskManager + ATR Anti-Wick SL & Fast-Turnover TP
         trade_side = TradeSide.SELL if decision.action == "SELL" else TradeSide.BUY
-        atr_floor_sl_pct = min(6.0, max(2.2, round(snapshot.atr_14_pct * 1.2, 2)))
-        effective_sl_pct = min(6.0, max(decision.stop_loss_pct, atr_floor_sl_pct))
-        min_tp_pct = round(effective_sl_pct * 1.6, 2)
-        max_tp_pct = round(effective_sl_pct * 2.2, 2)
+        atr_floor_sl_pct = min(4.0, max(1.5, round(snapshot.atr_14_pct * 1.0, 2)))
+        effective_sl_pct = min(4.5, max(decision.stop_loss_pct, atr_floor_sl_pct))
+        min_tp_pct = round(effective_sl_pct * 1.4, 2)
+        max_tp_pct = round(effective_sl_pct * 1.9, 2)
         effective_tp_pct = min(max_tp_pct, max(decision.take_profit_pct, min_tp_pct))
 
         if trade_side == TradeSide.SELL:

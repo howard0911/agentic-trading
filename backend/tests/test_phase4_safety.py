@@ -349,7 +349,7 @@ class Phase4SafetyTests(unittest.IsolatedAsyncioTestCase):
             bus = EventBus(db)
             broker = PaperBroker(db, bus)
 
-            # Long: +1.5% locks breakeven, +3.5% ratchets trail, pullback closes in profit
+            # Long: +1.2% locks breakeven, +2.5% ratchets 1.0% trail, pullback closes in profit
             long_pos = await broker.place_order(
                 OrderRequest(
                     client_order_id="ord_trail_long",
@@ -364,15 +364,15 @@ class Phase4SafetyTests(unittest.IsolatedAsyncioTestCase):
                     reason="test",
                 )
             )
-            step1 = await broker.mark_position_price(long_pos.id, 101.8)
-            self.assertAlmostEqual(step1.stop_loss, 100.2, places=3)
+            step1 = await broker.mark_position_price(long_pos.id, 101.5)
+            self.assertAlmostEqual(step1.stop_loss, 100.15, places=3)
             step2 = await broker.mark_position_price(long_pos.id, 104.0)
-            self.assertAlmostEqual(step2.stop_loss, 102.44, places=2)
-            closed_long = await broker.mark_position_price(long_pos.id, 102.0)
+            self.assertAlmostEqual(step2.stop_loss, 102.96, places=2)
+            closed_long = await broker.mark_position_price(long_pos.id, 102.5)
             self.assertEqual(closed_long.status, PositionStatus.CLOSED)
             self.assertGreater(closed_long.pnl_usd, 0.0)
 
-            # Short: -1.8% locks breakeven below entry, -4.0% ratchets trail down, bounce closes in profit
+            # Short: -1.5% locks breakeven below entry, -4.0% ratchets 1.0% trail down, bounce closes in profit
             short_pos = await broker.place_order(
                 OrderRequest(
                     client_order_id="ord_trail_short",
@@ -387,11 +387,11 @@ class Phase4SafetyTests(unittest.IsolatedAsyncioTestCase):
                     reason="test",
                 )
             )
-            s_step1 = await broker.mark_position_price(short_pos.id, 98.0)
-            self.assertAlmostEqual(s_step1.stop_loss, 99.8, places=3)
+            s_step1 = await broker.mark_position_price(short_pos.id, 98.5)
+            self.assertAlmostEqual(s_step1.stop_loss, 99.85, places=3)
             s_step2 = await broker.mark_position_price(short_pos.id, 96.0)
-            self.assertAlmostEqual(s_step2.stop_loss, 97.44, places=2)
-            closed_short = await broker.mark_position_price(short_pos.id, 97.6)
+            self.assertAlmostEqual(s_step2.stop_loss, 96.96, places=2)
+            closed_short = await broker.mark_position_price(short_pos.id, 97.2)
             self.assertEqual(closed_short.status, PositionStatus.CLOSED)
             self.assertGreater(closed_short.pnl_usd, 0.0)
 

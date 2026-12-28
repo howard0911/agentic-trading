@@ -14,10 +14,13 @@ class TriggerResult:
     reason: str
 
 
+INVERSE_ETF_SYMBOLS: frozenset[str] = frozenset({"BITI", "SH", "SQQQ", "SOXS"})
+
+
 def evaluate_cex_trigger(
     snapshot: CexMarketSnapshot,
     force: bool,
-    min_change_15m_pct: float = 0.15,
+    min_change_15m_pct: float = 0.10,
     allow_short: bool = False,
 ) -> TriggerResult:
     """Decide whether a CEX/US-Stock snapshot warrants waking the LLM pipeline."""
@@ -31,11 +34,12 @@ def evaluate_cex_trigger(
             ),
         )
 
-    if not allow_short and snapshot.trend_4h == "DOWNTREND" and snapshot.rsi14 > 35.0:
+    is_inverse_etf = snapshot.symbol.strip().upper() in INVERSE_ETF_SYMBOLS
+    if not allow_short and not is_inverse_etf and snapshot.trend_4h == "DOWNTREND" and snapshot.rsi14 > 45.0:
         return TriggerResult(
             should_wake_llm=False,
             reason=(
-                f"{snapshot.symbol} 4h 處於下跌趨勢且未達超賣（RSI {snapshot.rsi14} > 35），"
+                f"{snapshot.symbol} 4h 處於下跌趨勢且未達回檔區（RSI {snapshot.rsi14} > 45），"
                 "順勢濾網擋下避免逆勢接刀。"
             ),
         )
@@ -43,17 +47,21 @@ def evaluate_cex_trigger(
     reasons: list[str] = []
     if abs(snapshot.change_15m_pct) >= min_change_15m_pct:
         reasons.append(f"15m 波動 {snapshot.change_15m_pct:+.2f}%")
-    if snapshot.rsi14 <= 42.0:
+    if abs(snapshot.change_1h_pct) >= 0.35:
+        reasons.append(f"1h 波動 {snapshot.change_1h_pct:+.2f}%")
+    if snapshot.rsi14 <= 45.0:
         reasons.append(f"RSI 偏低 ({snapshot.rsi14})")
-    elif snapshot.rsi14 >= 60.0:
+    elif snapshot.rsi14 >= 56.0:
         reasons.append(f"RSI 轉強 ({snapshot.rsi14})")
-    if snapshot.volume_ratio >= 1.25:
+    if snapshot.volume_ratio >= 1.10:
         reasons.append(f"成交量放大 {snapshot.volume_ratio}x")
     if snapshot.trend_4h == "UPTREND" and snapshot.change_15m_pct > 0:
         reasons.append("4h 多頭順勢")
-    if allow_short and snapshot.trend_4h == "DOWNTREND" and snapshot.change_15m_pct < 0:
-        reasons.append("4h 空頭順勢（可做空）")
-    if snapshot.orderbook_bid_ratio is not None and snapshot.orderbook_bid_ratio >= 0.58:
+    if (allow_short or is_inverse_etf) and snapshot.trend_4h == "DOWNTREND" and snapshot.change_15m_pct < 0:
+        reasons.append("4h 空頭順勢")
+    if snapshot.ema20 > 0 and snapshot.price > snapshot.ema20 and snapshot.change_15m_pct >= 0.03:
+        reasons.append("站上 EMA20")
+    if snapshot.orderbook_bid_ratio is not None and snapshot.orderbook_bid_ratio >= 0.55:
         reasons.append(f"盤口買壓 {snapshot.orderbook_bid_ratio * 100:.0f}%")
 
     if reasons:

@@ -113,7 +113,11 @@ class PortfolioRiskOptimizer:
         if w is None or w <= 0:
             return None, None
 
-        # Scale HRP weight into active exposure budget, clamped strictly inside [2%, max_single_risk_pct * 0.8]
-        raw_pct = w * self._max_total_exposure_pct * 1.5
-        clamped_pct = max(2.0, min(self._max_single_risk_pct * 0.8, raw_pct))
+        # Scale HRP weight smoothly around equal-weight for many-small-bets risk parity
+        eq_w = 1.0 / max(1, len(weights))
+        vol_factor = (w / eq_w) ** 0.5
+        mid_pct = min(3.5, self._max_single_risk_pct * 0.7)
+        min_pct = min(2.5, self._max_single_risk_pct * 0.5)
+        max_pct = min(4.5, self._max_single_risk_pct * 0.9)
+        clamped_pct = max(min_pct, min(max_pct, mid_pct * vol_factor))
         return round(w * 100.0, 2), round(equity_usd * (clamped_pct / 100.0), 2)
