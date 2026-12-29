@@ -1,7 +1,7 @@
 <h1 align="center">Agentic Trading Desk</h1>
 
 <p align="center">
-  <strong>A 24/7 Multi-Market (Crypto CEX + US Stocks/Inverse ETFs + Kalshi / Polymarket) Multi-Agent Trading Desk with Institutional Carbon UI, Binomial/BS Quant Pricing, Native Bracket Stop-Loss &amp; Two-Way Sync</strong>
+  <strong>A 24/7 Multi-Market (14 Cryptos + 20+ US Stocks/ETFs + Kalshi / Polymarket) Quant-First &amp; AI-Veto Trading Desk with skfolio HRP Sizing, SEC EDGAR Intel &amp; Native Bracket Stop-Loss</strong>
 </p>
 
 <p align="center">
@@ -19,9 +19,9 @@ Most automated trading bots are opaque black boxes that dump raw terminal logs�
 
 **Agentic Trading Desk** is a **transparent, beginner-friendly, 24/7 dual-market multi-agent trading system** built with production safety guardrails from day one:
 
-1. **Unified Multi-Market Architecture**: Supports **Crypto Spot (8 pairs via Binance.US batch feed)**, **US Stocks & Inverse ETFs (`SPY, QQQ, NVDA, TSLA, COIN, MSTR, BITI, SH, SQQQ` via free Alpaca IEX + Alpaca Paper/Live)**, and **Prediction Markets (`PREDICTION_PROVIDER=kalshi|polymarket`: US CFTC-regulated Kalshi Demo/Live V2 or Polymarket read-only)** sharing one ledger, equity curve, and risk engine.
-2. **Real-Time Animated Decision Transparency**: Visualizes every internal step (`Free Filter → 5-Layer CEX / $0 Binomial+BS Quant or Superforecasting Analyst → 1-Round Bull/Bear Debate → Chief PM → Deterministic Risk Check → Execution Gate → Post-Trade Reflector`) in an institutional carbon terminal dashboard.
-3. **Deterministic Safety, Native Bracket SL & Persistent Controls**: LLMs only output Pydantic-validated proposals and **never** have direct order execution authority. US stock/ETF entries attach native Alpaca GTC Bracket Stop-Loss/Take-Profit orders, runtime switches (`Kill Switch`, `Execution Mode`, `CEX`/`Prediction` toggles) persist in SQLite across restarts, and `TRADING_MODE` (`paper | testnet | live`) stays locked server-side in `.env`.
+1. **Unified Multi-Market Architecture**: Supports **14 Crypto Spot pairs (via Binance.US batch feed)**, **20+ US Stocks, Leveraged & Inverse ETFs (core `SPY, QQQ, NVDA, TSLA, COIN, MSTR, TQQQ, SOXL, SOXS, BITI, SH, SQQQ` + dynamic `finvizfinance` momentum picks via Alpaca IEX)**, and **Prediction Markets (`PREDICTION_PROVIDER=kalshi|polymarket`: US CFTC-regulated Kalshi Demo/Live V2 or Polymarket read-only)** sharing one ledger, equity curve, and risk engine.
+2. **Quant-First Signal Engine + Single-Call AI Veto Officer**: Entry, Stop-Loss, and Take-Profit are generated strictly by **backtest-proven quantitative strategies** (`4H_BB_REVERSION` for Crypto, `1D_RSI2_CONNORS` + `1H_TREND_PULLBACK` for US Stocks/ETFs, and `$0` Binomial/Black-Scholes pricing for crypto binary markets). LLMs never guess random entries—when a quant setup fires, a single-call **AI Veto Officer** checks **News RSS, SEC EDGAR Form 4/8-K (`edgartools`), and US Macro VIX/10Y (`fredapi`)** to `APPROVE`, `REDUCE_HALF`, or `VETO` black-swan landmines.
+3. **Deterministic Safety, skfolio HRP Sizing & Native Bracket SL**: Position sizes are volatility-scaled by **`skfolio` Hierarchical Risk Parity (HRP)** for many small diversified bets (`2.5%–4.5%` per trade, up to `15` open positions, `5%` single-trade cap, `75%` total exposure cap). US stock/ETF entries attach native Alpaca GTC Bracket orders, runtime controls persist in SQLite across restarts, and `TRADING_MODE` stays locked server-side in `.env`.
 
 ---
 
@@ -31,11 +31,12 @@ Most automated trading bots are opaque black boxes that dump raw terminal logs�
   - **Animated 8-Node Decision Pipeline (React Flow)**: Live scanning bars and flowing edges highlight each active agent node in real time; click any node to inspect its reasoning, confidence, and cost.
   - **Runtime Market Toggles & One-Click Sync**: Toggle **CEX** and **Prediction Market** automated trading independently from the header, or click **Sync** to reconcile balances/positions immediately.
   - **Position Seatbelt Cards (Framer Motion)**: Live Stop-Loss / Take-Profit rails supporting both CEX spot positions and Kalshi / Polymarket binary contracts (`$0.01–$0.99`, YES/NO badges, expiry countdown).
-  - **Multi-Market Watchlist, Activity Tape & Trade Ledger**: Live batch-polled quotes for 8 Crypto pairs (`BTC, ETH, SOL, DOGE, AVAX, LINK, XRP, AAVE`), 9 US Stocks/Inverse ETFs (`SPY, QQQ, NVDA, TSLA, COIN, MSTR, BITI, SH, SQQQ`), and 6 active prediction events (prioritizing live orderbooks), each with one-click **Analyze** triggers.
-- **Win-Rate Quant & Risk Guardrails**
-  - **Pure-Python Binomial Tree + Black-Scholes Binary Pricer (`$0` LLM)**: Automatically prices crypto price-threshold prediction markets using realized volatility and 100-step CRR binomial trees before invoking any LLM.
-  - **Trailing Stop & Anti-Wick Protection**: Long/short trailing stop (`+1.5%` breakeven lock, `+3.0%` 1.5% trail), 4h `DOWNTREND` gate, 30-minute stop-loss cooldown, ATR anti-wick stop-loss, `MAX_OPEN_POSITIONS=5` cap, and native Alpaca GTC Bracket orders for US stocks/ETFs.
-  - **Universal Testnet Reset**: One-click Testnet liquidation cancels all open orders, closes crypto/stock/inverse-ETF (including after-hours limit orders) and Kalshi Demo positions, and resets PnL cleanly to `$0.00`.
+  - **Multi-Market Watchlist, Activity Tape & Trade Ledger**: Live batch-polled quotes for 14 Crypto pairs, 20+ US Stocks/Leveraged/Inverse ETFs (merged with 6-hour `finvizfinance` high-relative-volume picks), and 6 active prediction events, each with one-click **Analyze** triggers.
+- **Backtest-Proven Quant-First Engine + Research Suite**
+  - **84-Backtest Validated Strategies (`quant_strategies.py`)**: Crypto runs **4H Bollinger Lower-Band Reversion** (`68%–75%` historical win rate); US Stocks & ETFs run **Connors 1D RSI(2) Mean Reversion** (`65.6%–80.7%` 5-year win rate) + **1H Uptrend Pullback** (`58.8%–76.9%` win rate on `NVDA/SOXL`).
+  - **Pure-Python Binomial Tree + Black-Scholes Binary Pricer (`$0` LLM)**: Automatically prices crypto price-threshold prediction markets using realized volatility and 100-step CRR binomial trees.
+  - **`skfolio` HRP Risk-Parity + Fast-Turnover Trailing Stop**: Volatility-adjusted small sizing (`2.5%–4.5%`, `MAX_OPEN_POSITIONS=15`), fast trailing stop (`+1.2%` breakeven lock, `+2.5%` 1.0% trail), native Alpaca GTC Bracket orders, and one-click universal Testnet account reset.
+  - **Offline Quant Lab (`scripts/`)**: Built-in `strategy_tournament.py` (`Backtesting.py` walk-forward tournament), `backtest_strategy.py`, and `quant_report.py` (`QuantStats` Sharpe/drawdown HTML tearsheet).
 - **5-Layer Free CEX Intelligence + Post-Trade Reflector Agent**
   - Top-Mover active scanning automatically targets the most active non-held coin instead of blind rotation.
   - Free CEX snapshot combines **15m/1h/4h trends**, **4h support/resistance & ATR(14)%**, **Top-10 orderbook spread & bid/ask imbalance**, **BTC macro regime**, **Crypto Fear & Greed Index**, and **live coin Google News RSS**.
@@ -67,27 +68,32 @@ Inspired by four open-source patterns: **isolated market tool plugins** (`solana
 
 ```text
 small_auto_trade/
-├── .github/workflows/ci.yml      # Automated CI (13 backend unit tests + frontend typecheck)
+├── .github/workflows/ci.yml      # Automated CI (15 backend unit tests + frontend typecheck)
 ├── diagrams/                     # Architecture & dataflow diagrams (.mmd / .svg / .png / .excalidraw)
 ├── roadmap.md                    # Detailed phased implementation roadmap
 ├── backend/                      # Python 3.11+ / FastAPI / SQLite / WebSocket
 │   ├── adapters/
 │   │   ├── models.py             # Unified Pydantic domain models
-│   │   ├── cex_plugin.py         # Binance.US batch tickers + 5-layer intel (15m/1h/4h, orderbook, ATR, BTC, F&G, news)
-│   │   ├── alpaca_stock_plugin.py# Free Alpaca IEX US stock/inverse-ETF quotes, snapshots & market clock
+│   │   ├── cex_plugin.py         # Binance.US batch tickers + 220-bar 1h/4h OHLCV + 5-layer intel
+│   │   ├── alpaca_stock_plugin.py# Alpaca IEX + yfinance 1D/4H/1H US stock/ETF feeds & market clock
+│   │   ├── edgar_plugin.py       # Free SEC EDGAR Form 4 insider & 8-K/10-Q filings (edgartools)
+│   │   ├── macro_plugin.py       # US Macro VIX, 10Y Treasury Yield & Fed Funds Rate (fredapi/yfinance)
+│   │   ├── finviz_screener.py    # 6h cached dynamic US momentum stock screener (finvizfinance)
 │   │   ├── kalshi_plugin.py      # US CFTC-regulated Kalshi Demo/Live V2 orders (Ed25519 / RSA-PSS)
 │   │   └── polymarket_plugin.py  # Polymarket Gamma/CLOB public odds + Google News RSS
 │   ├── agents/
-│   │   ├── trigger.py            # Free pure-Python multi-market trigger filters & 4h trend gate
+│   │   ├── quant_strategies.py   # Backtest-proven 4H_BB_REVERSION, 1D_RSI2_CONNORS & 1H_TREND_PULLBACK
+│   │   ├── trigger.py            # Free pure-Python prediction-market & CEX trigger filters
 │   │   ├── binary_pricer.py      # $0 pure-Python CRR Binomial Tree + Black-Scholes binary option pricer
 │   │   ├── llm_client.py         # Groq multi-model 429-rotation pool → Gemini fallback
-│   │   ├── cex_pipeline.py       # Crypto & US-Stock/Inverse-ETF analysis, debate, CIO & risk pipeline
+│   │   ├── cex_pipeline.py       # Quant-First signal execution + 1-call AI Black-Swan Veto Officer
 │   │   ├── pm_pipeline.py        # Prediction Market quant fast-path & Superforecasting LLM pipeline
 │   │   ├── reflector.py          # Post-Trade Reflector Agent (SQLite trade_lessons)
-│   │   └── orchestrator.py       # Lightweight scheduler, batch price loop & pipeline coordinator
+│   │   └── orchestrator.py       # Lightweight 15s scheduler, batch price loop & pipeline coordinator
 │   ├── core/
+│   │   ├── portfolio_optimizer.py# skfolio Hierarchical Risk Parity (HRP) small-bet position sizer
 │   │   ├── risk_manager.py       # Pure-Python deterministic risk engine, max-position cap & breakers
-│   │   ├── paper_broker.py       # Paper ledger, ticket approval, long/short trailing stop & auto TP/SL
+│   │   ├── paper_broker.py       # Paper ledger, ticket approval, fast trailing stop & auto TP/SL
 │   │   ├── alpaca_broker.py      # Alpaca Paper/Live broker with GTC Bracket SL/TP & universal Testnet reset
 │   │   ├── live_broker.py        # CCXT Testnet/Live broker with native exchange hard stop-loss
 │   │   ├── reconciler.py         # Startup + 20s continuous two-way sync, auto-dedupe & Kalshi resting lock
@@ -95,8 +101,8 @@ small_auto_trade/
 │   │   ├── database.py           # Async SQLite (WAL) persistence, runtime_settings & reflective memory
 │   │   ├── event_bus.py          # WebSocket fan-out event bus
 │   │   └── notifier.py           # Telegram alerts & two-way remote commands
-│   ├── tests/test_phase4_safety.py # 13 automated safety & regression tests
-│   ├── scripts/soak_check.py     # Long-running soak health check script
+│   ├── tests/test_phase4_safety.py # 15 automated safety & quant regression tests
+│   ├── scripts/                  # strategy_tournament.py, backtest_strategy.py, quant_report.py, soak_check.py
 │   └── server.py                 # FastAPI REST + WebSocket server
 └── frontend/                     # Next.js 15 / Tailwind / Zustand / React Flow / Framer Motion
     └── src/

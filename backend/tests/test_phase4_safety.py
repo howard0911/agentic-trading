@@ -746,6 +746,85 @@ class Phase4SafetyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("VIX=27.40", line)
         self.assertIn("US10Y=4.35%", line)
 
+    def test_quant_strategies_bb_rsi2_and_pullback(self) -> None:
+        from adapters.cex_plugin import CexMarketSnapshot
+        from agents.quant_strategies import evaluate_quant_signal
+
+        # 1. US Stock 1D_RSI2_CONNORS: macro uptrend (100 -> 130) followed by sharp 2-day washout (130 -> 121 -> 118)
+        daily_bars = tuple(
+            (100.0 + i * 0.2, 101.0 + i * 0.2, 99.0 + i * 0.2, 100.0 + i * 0.2)
+            for i in range(160)
+        ) + (
+            (131.0, 131.5, 124.0, 125.0),
+            (125.0, 125.2, 120.5, 121.0),
+        )
+        nvda_snap = CexMarketSnapshot(
+            exchange="alpaca-stock",
+            symbol="NVDA",
+            price=121.0,
+            change_15m_pct=-0.5,
+            change_24h_pct=-4.0,
+            ema20=123.0,
+            ema50=126.0,
+            rsi14=32.0,
+            volume_ratio=1.4,
+            min_notional_usd=10.0,
+            bars_1d=daily_bars,
+        )
+        sig_rsi2 = evaluate_quant_signal(nvda_snap)
+        self.assertTrue(sig_rsi2.triggered)
+        self.assertEqual(sig_rsi2.strategy_id, "1D_RSI2_CONNORS")
+        self.assertLess(sig_rsi2.stop_loss, 121.0)
+        self.assertGreater(sig_rsi2.take_profit, 121.0)
+
+        # Bear market protection: if price is below 1D EMA200, RSI(2) < 15 must NOT catch falling knife
+        bear_bars = tuple(
+            (150.0 - i * 0.3, 151.0 - i * 0.3, 149.0 - i * 0.3, 150.0 - i * 0.3)
+            for i in range(160)
+        ) + ((102.0, 102.0, 95.0, 96.0),)
+        bear_snap = CexMarketSnapshot(
+            exchange="alpaca-stock",
+            symbol="NVDA",
+            price=96.0,
+            change_15m_pct=-1.0,
+            change_24h_pct=-5.0,
+            ema20=99.0,
+            ema50=103.0,
+            rsi14=25.0,
+            volume_ratio=1.5,
+            min_notional_usd=10.0,
+            bars_1d=bear_bars,
+        )
+        self.assertFalse(evaluate_quant_signal(bear_snap).triggered)
+
+        # 2. Crypto 4H_BB_REVERSION: steady base around 2000, prior bar pierces 4H BB lower band (1910), current bounces to 1960
+        crypto_4h = tuple(
+            (2000.0 + (i % 5) * 4.0, 2015.0, 1990.0, 2002.0 + (i % 4) * 3.0)
+            for i in range(140)
+        ) + (
+            (2000.0, 2002.0, 1965.0, 1970.0),
+            (1970.0, 1972.0, 1905.0, 1915.0),
+            (1915.0, 1965.0, 1912.0, 1960.0),
+        )
+        eth_snap = CexMarketSnapshot(
+            exchange="binanceus",
+            symbol="ETH/USDT",
+            price=1960.0,
+            change_15m_pct=0.8,
+            change_24h_pct=-2.0,
+            ema20=1955.0,
+            ema50=1980.0,
+            rsi14=44.0,
+            volume_ratio=1.3,
+            min_notional_usd=10.0,
+            bars_4h=crypto_4h,
+        )
+        sig_bb = evaluate_quant_signal(eth_snap)
+        self.assertTrue(sig_bb.triggered)
+        self.assertEqual(sig_bb.strategy_id, "4H_BB_REVERSION")
+        self.assertLess(sig_bb.stop_loss, 1960.0)
+        self.assertGreater(sig_bb.take_profit, 1960.0)
+
 
 if __name__ == "__main__":
     unittest.main()

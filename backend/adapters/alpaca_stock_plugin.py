@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import logging
 import time
 import xml.etree.ElementTree as ET
@@ -64,6 +65,7 @@ class AlpacaStockPlugin:
             follow_redirects=True,
         )
         self._clock_cache: tuple[float, bool] | None = None
+        self._yf_bars_cache: dict[tuple[str, str], tuple[float, list[list[float]]]] = {}
 
     @property
     def enabled(self) -> bool:
@@ -140,19 +142,71 @@ class AlpacaStockPlugin:
         return quotes[0].price
 
     async def _fetch_bars(self, symbol: str, timeframe: str, limit: int) -> list[list[float]]:
+        lookback_days = 420 if timeframe == "1Day" else (150 if timeframe == "4Hour" else (45 if timeframe == "1Hour" else 10))
+        start_iso = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
         resp = await self._client.get(
             f"{ALPACA_DATA_BASE}/stocks/{symbol.upper()}/bars",
-            params={"timeframe": timeframe, "limit": str(limit), "feed": "iex", "sort": "desc"},
+            params={
+                "timeframe": timeframe,
+                "start": start_iso,
+                "limit": str(limit),
+                "feed": "iex",
+                "adjustment": "all",
+                "sort": "desc",
+            },
         )
-        if resp.status_code != 200:
+        bars: list[list[float]] = []
+        if resp.status_code == 200:
+            raw_bars = resp.json().get("bars") or []
+            raw_bars.reverse()
+            bars = [
+                [0.0, float(b["o"]), float(b["h"]), float(b["l"]), float(b["c"]), float(b["v"])]
+                for b in raw_bars
+                if isinstance(b, dict) and "c" in b
+            ]
+        if len(bars) >= min(limit // 2, 60) or timeframe == "15Min":
+            return bars
+        return await self._fetch_yfinance_bars_fallback(symbol.upper(), timeframe, limit)
+
+    async def _fetch_yfinance_bars_fallback(self, symbol: str, timeframe: str, limit: int) -> list[list[float]]:
+        """15-minute cached yfinance OHLCV fallback when free IEX history has sparse older bars."""
+        cache_key = (symbol, timeframe)
+        now = time.monotonic()
+        cached = self._yf_bars_cache.get(cache_key)
+        if cached is not None and (now - cached[0]) < 900.0:
+            return cached[1]
+
+        def _dl() -> list[list[float]]:
+            import yfinance as yf
+
+            if timeframe == "1Day":
+                hist = yf.Ticker(symbol).history(period="2y", interval="1d", auto_adjust=True)
+            elif timeframe == "4Hour":
+                h1 = yf.Ticker(symbol).history(period="1y", interval="1h", auto_adjust=True)
+                hist = (
+                    h1.resample("4h")
+                    .agg({"Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"})
+                    .dropna()
+                    if h1 is not None and not h1.empty
+                    else h1
+                )
+            else:
+                hist = yf.Ticker(symbol).history(period="6mo", interval="1h", auto_adjust=True)
+            if hist is None or hist.empty:
+                return []
+            tail = hist.dropna().tail(limit)
+            return [
+                [0.0, float(r["Open"]), float(r["High"]), float(r["Low"]), float(r["Close"]), float(r["Volume"])]
+                for _, r in tail.iterrows()
+            ]
+
+        try:
+            res = await asyncio.to_thread(_dl)
+            self._yf_bars_cache[cache_key] = (now, res)
+            return res
+        except Exception as exc:
+            logger.debug("yfinance bars fallback skipped", extra={"symbol": symbol, "error": str(exc)})
             return []
-        raw_bars = resp.json().get("bars") or []
-        raw_bars.reverse()
-        return [
-            [0.0, float(b["o"]), float(b["h"]), float(b["l"]), float(b["c"]), float(b["v"])]
-            for b in raw_bars
-            if isinstance(b, dict) and "c" in b
-        ]
 
     async def _fetch_stock_news(self, symbol: str, limit: int) -> tuple[str, ...]:
         url = f"{GOOGLE_NEWS_RSS_BASE}?q={quote_plus(f'{symbol} stock')}&hl=en-US&gl=US&ceid=US:en"
@@ -177,11 +231,12 @@ class AlpacaStockPlugin:
         async def _empty_sec() -> None:
             return None
 
-        quotes, bars_15m, bars_1h, bars_4h, headlines, sec_obj = await asyncio.gather(
+        quotes, bars_15m, bars_1h, bars_4h, bars_1d, headlines, sec_obj = await asyncio.gather(
             self.fetch_ticker_quotes([sym]),
             self._fetch_bars(sym, "15Min", 60),
-            self._fetch_bars(sym, "1Hour", 30),
-            self._fetch_bars(sym, "4Hour", 30),
+            self._fetch_bars(sym, "1Hour", 220),
+            self._fetch_bars(sym, "4Hour", 220),
+            self._fetch_bars(sym, "1Day", 230),
             self._fetch_stock_news(sym, 3),
             self._edgar.fetch_company_intel(sym) if self._edgar is not None else _empty_sec(),
         )
@@ -244,4 +299,7 @@ class AlpacaStockPlugin:
             atr_14_pct=atr_14_pct,
             news_headlines=headlines,
             sec_intel=sec_obj.to_prompt_line() if sec_obj is not None else None,
+            bars_1h=tuple((c[1], c[2], c[3], c[4]) for c in bars_1h),
+            bars_4h=tuple((c[1], c[2], c[3], c[4]) for c in bars_4h),
+            bars_1d=tuple((c[1], c[2], c[3], c[4]) for c in bars_1d),
         )

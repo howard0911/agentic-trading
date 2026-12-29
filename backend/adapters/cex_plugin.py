@@ -61,6 +61,9 @@ class CexMarketSnapshot:
     news_headlines: tuple[str, ...] = field(default_factory=tuple)
     sec_intel: str | None = None
     macro_intel: str | None = None
+    bars_1h: tuple[tuple[float, float, float, float], ...] = field(default_factory=tuple)
+    bars_4h: tuple[tuple[float, float, float, float], ...] = field(default_factory=tuple)
+    bars_1d: tuple[tuple[float, float, float, float], ...] = field(default_factory=tuple)
 
 
 def compute_ema(values: list[float], period: int) -> float:
@@ -320,8 +323,8 @@ class CexPlugin:
         ticker, ohlcv_15m, ohlcv_1h, ohlcv_4h, ob_metrics, fng, headlines, btc_regime = await asyncio.gather(
             self._client.fetch_ticker(symbol),
             self._client.fetch_ohlcv(symbol, timeframe="15m", limit=60),
-            self._client.fetch_ohlcv(symbol, timeframe="1h", limit=30),
-            self._client.fetch_ohlcv(symbol, timeframe="4h", limit=30),
+            self._client.fetch_ohlcv(symbol, timeframe="1h", limit=220),
+            self._client.fetch_ohlcv(symbol, timeframe="4h", limit=220),
             self._fetch_orderbook_safe(symbol),
             self._fetch_fear_and_greed(),
             self._fetch_crypto_news(symbol, limit=3),
@@ -405,4 +408,6 @@ class CexPlugin:
             fear_greed_value=fng_val,
             fear_greed_label=fng_label,
             news_headlines=headlines,
+            bars_1h=tuple((float(c[1]), float(c[2]), float(c[3]), float(c[4])) for c in ohlcv_1h),
+            bars_4h=tuple((float(c[1]), float(c[2]), float(c[3]), float(c[4])) for c in ohlcv_4h),
         )

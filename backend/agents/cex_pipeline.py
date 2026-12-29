@@ -1,8 +1,13 @@
-"""CEX & US-Stock multi-agent analysis, debate, CIO decision, and risk execution pipeline."""
+"""Quant-First + AI-Veto pipeline for Crypto & US Stocks/ETFs.
+
+Entry, Stop-Loss, and Take-Profit are generated strictly by backtest-proven quantitative
+formulas (`agents/quant_strategies.py`). When a quantitative buy signal fires, a single
+structured LLM call (`AiVetoDecision`) checks News RSS, SEC EDGAR Form 4/8-K, and US Macro
+(VIX / 10Y Yield) to APPROVE, REDUCE_HALF, or VETO black-swan landmines.
+"""
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING, Literal
@@ -19,11 +24,10 @@ from adapters.models import (
     NodeStatus,
     OrderRequest,
     TicketStatus,
-    TradeSide,
     new_id,
     utc_now_iso,
 )
-from agents.trigger import evaluate_cex_trigger
+from agents.quant_strategies import evaluate_quant_signal
 from core.risk_manager import evaluate_trade_risk
 
 if TYPE_CHECKING:
@@ -50,8 +54,18 @@ class ChiefDecision(BaseModel):
     reason_zh: str = Field(description="Plain Traditional Chinese explanation in 1-2 sentences.")
 
 
+class AiVetoDecision(BaseModel):
+    """Single-call AI Risk & Event Veto Officer output reviewing a verified quantitative signal."""
+
+    verdict: Literal["APPROVE", "REDUCE_HALF", "VETO"]
+    confidence: float = Field(ge=0.0, le=1.0)
+    bull_case_zh: str = Field(description="1 concise Traditional Chinese sentence supporting the quant setup.")
+    bear_risk_zh: str = Field(description="1 concise Traditional Chinese sentence noting news/SEC/macro risks.")
+    reason_zh: str = Field(description="1-2 concise Traditional Chinese sentences explaining APPROVE, REDUCE_HALF, or VETO.")
+
+
 def format_snapshot_prompt(s: CexMarketSnapshot) -> str:
-    """Format a 5-layer CEX/Stock snapshot into structured LLM prompt context."""
+    """Format a CEX/Stock snapshot into structured context for the AI Veto Officer."""
     lines = [
         f"Exchange: {s.exchange}",
         f"Symbol: {s.symbol}",
@@ -71,7 +85,7 @@ def format_snapshot_prompt(s: CexMarketSnapshot) -> str:
         lines.append(f"Crypto Fear & Greed Index: {s.fear_greed_value}/100 ({s.fear_greed_label})")
     if s.news_headlines:
         headlines = "\n".join(f"  - {h}" for h in s.news_headlines)
-        lines.append(f"Recent Coin News:\n{headlines}")
+        lines.append(f"Recent News:\n{headlines}")
     if s.sec_intel:
         lines.append(s.sec_intel)
     if s.macro_intel:
@@ -81,7 +95,7 @@ def format_snapshot_prompt(s: CexMarketSnapshot) -> str:
 
 
 async def pick_best_cex_symbol(orch: LiveCexOrchestrator) -> str:
-    """Pick the most active non-held Crypto or open-hours US Stock symbol."""
+    """Prioritize pullback / oversold non-held symbols suited for BB/RSI2/Pullback quant entries."""
     open_positions = await orch._broker.list_open_positions()
     held_symbols = {p.symbol for p in open_positions if p.market == MarketType.CEX}
     now_mono = time.monotonic()
@@ -108,10 +122,10 @@ async def pick_best_cex_symbol(orch: LiveCexOrchestrator) -> str:
         candidates = [sym for sym in active_universe if sym not in held_symbols] or active_universe
 
     if orch.market_quotes:
+        # Sort by most negative 24h change first so oversold dips (RSI2 / BB lower band / pullbacks) are scanned promptly
         ranked = sorted(
             candidates,
-            key=lambda s: abs(orch.market_quotes[s].change_24h_pct) if s in orch.market_quotes else -1.0,
-            reverse=True,
+            key=lambda s: orch.market_quotes[s].change_24h_pct if s in orch.market_quotes else 0.0,
         )
         chosen = ranked[0]
     else:
@@ -123,7 +137,7 @@ async def pick_best_cex_symbol(orch: LiveCexOrchestrator) -> str:
 
 
 async def run_cex_symbol_cycle(orch: LiveCexOrchestrator, symbol: str, force: bool) -> None:
-    """Execute one full CEX/US-Stock analysis -> debate -> CIO -> RiskManager -> Gate cycle."""
+    """Execute Quant-First signal check -> 1-call AI Veto filter -> RiskManager -> Execution Gate."""
     if orch._run_lock.locked():
         return
     async with orch._run_lock:
@@ -156,129 +170,61 @@ async def run_cex_symbol_cycle(orch: LiveCexOrchestrator, symbol: str, force: bo
                 await orch._set_node(
                     "trigger",
                     NodeStatus.IDLE,
-                    f"{symbol} 剛觸發停損冷卻中（剩約 {remain_min} 分鐘），暫不進場接飛刀。",
+                    f"{symbol} 剛觸發停損冷卻中（剩約 {remain_min} 分鐘），暫不進場。",
                     "停損冷卻",
                     None,
                     0.0,
                 )
                 return
 
-        can_short = False
-        if is_stock and hasattr(orch._broker, "is_shorting_enabled"):
-            can_short = bool(await orch._broker.is_shorting_enabled())  # type: ignore[attr-defined]
-
-        trigger = evaluate_cex_trigger(
-            snapshot,
-            force=force,
-            min_change_15m_pct=orch._cex_trigger_change_pct,
-            allow_short=can_short,
-        )
-        if not trigger.should_wake_llm:
-            await orch._set_node("trigger", NodeStatus.IDLE, trigger.reason, "免費濾網", None, 0.0)
-            return
-
+        # 1. Pure-Python Backtest-Proven Quantitative Signal Engine ($0 LLM)
+        quant_sig = evaluate_quant_signal(snapshot)
         venue_label = "ALPACA 美股" if is_stock else orch._cex.exchange_id.upper()
-        await orch._reset_pipeline(f"{venue_label} {symbol}", MarketType.CEX)
-        await orch._set_node("trigger", NodeStatus.PASSED, trigger.reason, "免費濾網", None, 0.0)
 
-        if not orch._llm.enabled:
-            msg = (
-                f"已取得真實 {orch._cex.exchange_id.upper()} {symbol} 報價 ${snapshot.price:,.2f}，"
-                "但尚未在 backend/.env 設定 GROQ_API_KEY 或 GEMINI_API_KEY。"
+        if not quant_sig.triggered:
+            if not force:
+                await orch._set_node("trigger", NodeStatus.IDLE, quant_sig.reason_zh, "量化引擎", None, 0.0)
+                return
+            # Manual inspection ("分析 ->" button): display exact quant readings without forcing a negative-EV trade
+            await orch._reset_pipeline(f"{venue_label} {symbol}", MarketType.CEX)
+            await orch._set_node("trigger", NodeStatus.PASSED, f"手動量化體檢：{symbol}", "手動體檢", None, 0.0)
+            await orch._set_node(
+                "cex_analyst",
+                NodeStatus.PASSED,
+                f"[純量化診斷 · $0 LLM] {quant_sig.reason_zh}",
+                "量化引擎",
+                None,
+                0.0,
             )
-            await orch._set_node("cex_analyst", NodeStatus.BLOCKED, msg, "缺少金鑰", None, 0.0)
+            await orch._set_node(
+                "chief",
+                NodeStatus.PASSED,
+                "未達回測勝出買點（4H 布林下軌 / 1D RSI2<15 / 1H 多頭回踩），嚴守量化紀律觀望不強行開單。",
+                "量化觀望",
+                0.5,
+                0.0,
+            )
+            await orch._set_node("risk", NodeStatus.PASSED, "無需下單，零 LLM 消耗。", "觀望", 0.5, 0.0)
             return
 
-        _, _, daily_cost = await orch._db.get_account_state()
-        if daily_cost >= orch._risk_config.daily_llm_budget_usd:
-            msg = (
-                f"預算熔斷：今日 LLM 花費 ${daily_cost:.4f} 已達上限 "
-                f"${orch._risk_config.daily_llm_budget_usd:.2f}，停止呼叫 AI。"
-            )
-            await orch._set_node("risk", NodeStatus.BLOCKED, msg, "預算熔斷", None, 0.0)
-            await orch._notifier.send(f"[Agentic Trading] {msg}")
-            return
-
-        market_context = format_snapshot_prompt(snapshot)
-        if orch._macro_plugin is not None:
-            macro_snap = await orch._macro_plugin.fetch_macro_snapshot()
-            if macro_snap is not None:
-                market_context = f"{market_context}\n{macro_snap.to_prompt_line()}"
-
-        # 1. CEX Analyst Agent (isolated ccxt snapshot)
-        await orch._set_node(
-            "cex_analyst", NodeStatus.RUNNING, f"{orch._llm.model} 正在分析 {symbol} 技術結構...", "CEX 分析師", None, 0.0
-        )
-        try:
-            analyst_res = await orch._llm.generate_structured(
-                system_instruction=(
-                    "You are a concise crypto technical analyst. Respond strictly in Traditional Chinese "
-                    "for beginner traders. Do not exaggerate."
-                ),
-                user_prompt=f"Analyze this live spot snapshot and give bias + plain explanation:\n{market_context}",
-                response_model=AnalystReport,
-            )
-        except Exception as exc:
-            await orch._report_llm_error("cex_analyst", symbol, exc)
-            return
-        await orch._db.save_agent_run(
-            new_id("run"),
-            symbol,
-            "cex_analyst",
-            analyst_res.model_used,
-            analyst_res.parsed.summary_zh,
-            analyst_res.input_tokens,
-            analyst_res.output_tokens,
-            analyst_res.cost_usd,
-        )
+        await orch._reset_pipeline(f"{venue_label} {symbol} [{quant_sig.strategy_id}]", MarketType.CEX)
+        await orch._set_node("trigger", NodeStatus.PASSED, quant_sig.reason_zh, "量化買點", None, 0.0)
         await orch._set_node(
             "cex_analyst",
             NodeStatus.PASSED,
-            f"[{analyst_res.parsed.bias} · {analyst_res.model_used}] {analyst_res.parsed.summary_zh}",
-            "CEX 分析師",
+            f"[{quant_sig.strategy_id} · 歷史勝率 {quant_sig.historical_win_rate_hint}] {quant_sig.detail_zh}",
+            "量化專武",
             None,
-            analyst_res.cost_usd,
+            0.0,
         )
 
-        # 2. Bull vs Bear 1-round parallel debate
-        await orch._set_node("bull", NodeStatus.RUNNING, "多方辯手正在整理看多證據...", "多方辯手", None, 0.0)
-        await orch._set_node("bear", NodeStatus.RUNNING, "空方辯手正在尋找風險反證...", "空方辯手", None, 0.0)
-
-        try:
-            bull_res, bear_res = await asyncio.gather(
-                orch._llm.generate_structured(
-                    system_instruction="You are the Bull researcher. Give the strongest concise bullish case in Traditional Chinese.",
-                    user_prompt=f"Market:\n{market_context}\nAnalyst: {analyst_res.parsed.summary_zh}",
-                    response_model=DebateArgument,
-                ),
-                orch._llm.generate_structured(
-                    system_instruction="You are the Bear researcher. Give the strongest concise downside risk and counter-argument in Traditional Chinese.",
-                    user_prompt=f"Market:\n{market_context}\nAnalyst: {analyst_res.parsed.summary_zh}",
-                    response_model=DebateArgument,
-                ),
-            )
-        except Exception as exc:
-            await orch._report_llm_error("bull", symbol, exc)
-            return
-        await orch._db.save_agent_run(
-            new_id("run"), symbol, "bull", bull_res.model_used, bull_res.parsed.argument_zh,
-            bull_res.input_tokens, bull_res.output_tokens, bull_res.cost_usd,
-        )
-        await orch._db.save_agent_run(
-            new_id("run"), symbol, "bear", bear_res.model_used, bear_res.parsed.argument_zh,
-            bear_res.input_tokens, bear_res.output_tokens, bear_res.cost_usd,
-        )
-        await orch._set_node("bull", NodeStatus.PASSED, bull_res.parsed.argument_zh, "多方辯手", None, bull_res.cost_usd)
-        await orch._set_node("bear", NodeStatus.PASSED, bear_res.parsed.argument_zh, "空方辯手", None, bear_res.cost_usd)
-
-        # 3. Chief Agent with SQLite reflective memory
-        await orch._set_node("chief", NodeStatus.RUNNING, "決策主腦正在綜合辯論與過去復盤紀錄...", "決策主腦", None, 0.0)
-        lessons = await orch._db.list_recent_closed_lessons(5, market=MarketType.CEX.value)
-        lessons_text = "\n".join(f"- {item}" for item in lessons) if lessons else "尚無歷史平倉教訓。"
+        # 2. Deterministic skfolio HRP Risk-Parity Sizing
         balance, initial_balance, daily_cost = await orch._db.get_account_state()
         equity = await orch._broker.compute_equity()
-
-        hrp_hint = ""
+        max_single_pct = orch._risk_config.max_single_risk_pct
+        default_size_usd = round(equity * (min(3.5, max_single_pct * 0.7) / 100.0), 2)
+        base_size_usd = default_size_usd
+        hrp_note = ""
         if orch._portfolio_optimizer is not None:
             universe = list(orch._symbols) + list(orch._stock_symbols)
             hrp_w_pct, hrp_size = await orch._portfolio_optimizer.recommend_size_usd(
@@ -287,88 +233,123 @@ async def run_cex_symbol_cycle(orch: LiveCexOrchestrator, symbol: str, force: bo
                 equity_usd=equity,
             )
             if hrp_w_pct is not None and hrp_size is not None:
-                hrp_hint = (
-                    f"\nskfolio HRP Risk-Parity Suggestion for {symbol}: "
-                    f"weight={hrp_w_pct:.2f}%, target size_usd≈${hrp_size:.2f}"
+                base_size_usd = hrp_size
+                hrp_note = f"（HRP 權重 {hrp_w_pct:.1f}%）"
+
+        max_allowed_usd = round(equity * (max_single_pct / 100.0), 2)
+        base_size_usd = max(snapshot.min_notional_usd, min(max_allowed_usd, base_size_usd))
+
+        # 3. Single-Call AI Event & Fundamental Veto Officer (saves 75% LLM quota vs 4-call debate)
+        verdict: Literal["APPROVE", "REDUCE_HALF", "VETO"] = "APPROVE"
+        confidence = 0.78
+        bull_zh = f"通過回測勝出策略 {quant_sig.strategy_id}（歷史勝率 {quant_sig.historical_win_rate_hint}）。"
+        bear_zh = "留意突發總經與消息面波動，嚴格執行量化硬停損。"
+        chief_reason_zh = f"量化信號 {quant_sig.strategy_id} 觸發，無重大利空，照公式執行{hrp_note}。"
+
+        if orch._llm.enabled and daily_cost < orch._risk_config.daily_llm_budget_usd:
+            market_context = format_snapshot_prompt(snapshot)
+            if orch._macro_plugin is not None:
+                macro_snap = await orch._macro_plugin.fetch_macro_snapshot()
+                if macro_snap is not None:
+                    market_context = f"{market_context}\n{macro_snap.to_prompt_line()}"
+
+            lessons = await orch._db.list_recent_closed_lessons(4, market=MarketType.CEX.value)
+            lessons_text = "\n".join(f"- {item}" for item in lessons) if lessons else "尚無歷史平倉教訓。"
+
+            await orch._set_node("chief", NodeStatus.RUNNING, f"{orch._llm.model} 避雷審查官正在掃描新聞、SEC 公告與總經風險...", "AI 避雷官", None, 0.0)
+            try:
+                veto_res = await orch._llm.generate_structured(
+                    system_instruction=(
+                        "You are the Risk & Black-Swan Veto Officer for a quantitative trading desk. "
+                        "A backtest-proven quantitative strategy has ALREADY triggered a high-win-rate BUY setup with fixed mathematical Stop-Loss and Take-Profit. "
+                        "Do NOT second-guess technical indicators (oversold dips look scary by design!). "
+                        "ONLY check News Headlines, SEC EDGAR Form 4/8-K filings, and US Macro (VIX/10Y) for SEVERE fundamental landmines: "
+                        "choose VETO only if there is a major black swan (hack, bankruptcy, SEC lawsuit, disastrous earnings crash, fraud); "
+                        "choose REDUCE_HALF if macro VIX >= 25 or moderate news uncertainty exists; "
+                        "otherwise choose APPROVE so the proven quant edge executes cleanly. Respond in concise Traditional Chinese."
+                    ),
+                    user_prompt=(
+                        f"Quant Signal: {quant_sig.strategy_id} ({quant_sig.historical_win_rate_hint})\n"
+                        f"Signal Detail: {quant_sig.detail_zh}\n"
+                        f"Planned HRP Size: ${base_size_usd:.2f}{hrp_note}\n"
+                        f"Context & Filings:\n{market_context}\n"
+                        f"Recent Closed Lessons:\n{lessons_text}"
+                    ),
+                    response_model=AiVetoDecision,
                 )
-
-        max_single_pct = orch._risk_config.max_single_risk_pct
-        target_low_pct = round(min(2.5, max_single_pct * 0.5), 1)
-        target_high_pct = round(min(4.5, max_single_pct * 0.9), 1)
-        try:
-            chief_instruction = (
-                "You are an active high-turnover, small-size swing Portfolio Manager for a US stock & crypto-proxy desk (long AND short enabled) "
-                "focused on many small diversified bets protected by strict stop-losses and trailing stops. "
-                "Decide BUY (go long), SELL (short sell on bearish trend/breakdown), or HOLD. "
-                "Note: BITI (short BTC), SH (short S&P500), SQQQ (3x short Nasdaq), and SOXS (3x short semis) are inverse ETFs where BUY profits when the market drops. "
-                f"Prefer BUY on bullish setups or SELL on bearish breakdowns with >= 1.4x reward/risk using SMALL diversified sizing of {target_low_pct}%-{target_high_pct}% equity size_usd "
-                f"(strictly <= {max_single_pct:.1f}% and >= min_notional) and crisp stop_loss_pct (1.5%-2.8%) & take_profit_pct (2.5%-4.5%) for fast turnover. Explain clearly in Traditional Chinese."
-                if can_short
-                else (
-                    "You are an active high-turnover, small-size swing Portfolio Manager for a spot crypto & US stock/leveraged/inverse-ETF desk (long-only account) "
-                    "focused on many small diversified bets protected by strict stop-losses and trailing stops. "
-                    "Decide BUY or HOLD ONLY (never SELL). Note: BITI (short BTC), SH (short S&P500), SQQQ (3x short Nasdaq), and SOXS (3x short semis) are inverse ETFs where BUY profits when crypto/stocks fall! "
-                    "When price shows a reasonable bounce, support hold, or momentum setup with >= 1.4x reward/risk, "
-                    f"prefer BUY with SMALL diversified sizing of {target_low_pct}%-{target_high_pct}% equity size_usd (strictly <= {max_single_pct:.1f}% and >= min_notional) "
-                    "and crisp stop_loss_pct (1.5%-2.8%) & take_profit_pct (2.5%-4.5%) for fast turnover. "
-                    "Only choose HOLD when price is breaking down sharply or right below heavy resistance. "
-                    "Explain clearly in Traditional Chinese."
+                parsed = veto_res.parsed
+                verdict = parsed.verdict
+                confidence = parsed.confidence
+                bull_zh = parsed.bull_case_zh
+                bear_zh = parsed.bear_risk_zh
+                chief_reason_zh = f"[{verdict} · {quant_sig.strategy_id}] {parsed.reason_zh}"
+                await orch._db.save_agent_run(
+                    new_id("run"),
+                    symbol,
+                    "ai_veto",
+                    veto_res.model_used,
+                    chief_reason_zh,
+                    veto_res.input_tokens,
+                    veto_res.output_tokens,
+                    veto_res.cost_usd,
                 )
-            )
-            chief_res = await orch._llm.generate_structured(
-                system_instruction=chief_instruction,
-                user_prompt=(
-                    f"Account equity: ${equity:.2f}, cash: ${balance:.2f}, min_notional: ${snapshot.min_notional_usd:.2f}{hrp_hint}\n"
-                    f"Market:\n{market_context}\n"
-                    f"Bull: {bull_res.parsed.argument_zh}\n"
-                    f"Bear: {bear_res.parsed.argument_zh}\n"
-                    f"Recent closed trade lessons:\n{lessons_text}"
-                ),
-                response_model=ChiefDecision,
-            )
-        except Exception as exc:
-            await orch._report_llm_error("chief", symbol, exc)
-            return
-        decision = chief_res.parsed
-        await orch._db.save_agent_run(
-            new_id("run"), symbol, "chief", chief_res.model_used, decision.reason_zh,
-            chief_res.input_tokens, chief_res.output_tokens, chief_res.cost_usd,
-        )
-        await orch._set_node(
-            "chief",
-            NodeStatus.PASSED,
-            f"[{decision.action} · {chief_res.model_used}] {decision.reason_zh}（信心 {int(decision.confidence * 100)}%）",
-            "決策主腦",
-            decision.confidence,
-            chief_res.cost_usd,
-        )
-
-        if decision.action == "HOLD" or (decision.action == "SELL" and not can_short):
-            await orch._set_node(
-                "risk",
-                NodeStatus.PASSED,
-                "主腦決定觀望（HOLD），本次不建立新倉位。",
-                "觀望",
-                decision.confidence,
-                0.0,
-            )
-            return
-
-        # 4. Pure-Python Deterministic RiskManager + ATR Anti-Wick SL & Fast-Turnover TP
-        trade_side = TradeSide.SELL if decision.action == "SELL" else TradeSide.BUY
-        atr_floor_sl_pct = min(4.0, max(1.5, round(snapshot.atr_14_pct * 1.0, 2)))
-        effective_sl_pct = min(4.5, max(decision.stop_loss_pct, atr_floor_sl_pct))
-        min_tp_pct = round(effective_sl_pct * 1.4, 2)
-        max_tp_pct = round(effective_sl_pct * 1.9, 2)
-        effective_tp_pct = min(max_tp_pct, max(decision.take_profit_pct, min_tp_pct))
-
-        if trade_side == TradeSide.SELL:
-            stop_loss = round(snapshot.price * (1.0 + effective_sl_pct / 100.0), 4)
-            take_profit = round(snapshot.price * (1.0 - effective_tp_pct / 100.0), 4)
+                await orch._set_node("bull", NodeStatus.PASSED, bull_zh, "量化優勢", None, 0.0)
+                await orch._set_node("bear", NodeStatus.PASSED, bear_zh, "風險掃描", None, 0.0)
+                await orch._set_node(
+                    "chief",
+                    NodeStatus.PASSED,
+                    f"{chief_reason_zh}（信心 {int(confidence * 100)}% · {veto_res.model_used}）",
+                    "AI 避雷官",
+                    confidence,
+                    veto_res.cost_usd,
+                )
+            except Exception as exc:
+                logger.warning("AI Veto check failed, proceeding with pure-quant signal", extra={"symbol": symbol, "error": str(exc)})
+                await orch._set_node("bull", NodeStatus.PASSED, bull_zh, "量化優勢", None, 0.0)
+                await orch._set_node("bear", NodeStatus.PASSED, bear_zh, "風險掃描", None, 0.0)
+                await orch._set_node(
+                    "chief",
+                    NodeStatus.PASSED,
+                    f"[純量化放行] AI 避雷暫時連線逾時，依回測量化公式與硬停損執行。",
+                    "純量化放行",
+                    confidence,
+                    0.0,
+                )
         else:
-            stop_loss = round(snapshot.price * (1.0 - effective_sl_pct / 100.0), 4)
-            take_profit = round(snapshot.price * (1.0 + effective_tp_pct / 100.0), 4)
-        size_usd = round(decision.size_usd, 2)
+            await orch._set_node("bull", NodeStatus.PASSED, bull_zh, "量化優勢", None, 0.0)
+            await orch._set_node("bear", NodeStatus.PASSED, bear_zh, "風險掃描", None, 0.0)
+            await orch._set_node("chief", NodeStatus.PASSED, chief_reason_zh, "純量化放行", confidence, 0.0)
+
+        if verdict == "VETO":
+            veto_msg = f"AI 避雷官一票否決 {symbol} 進場：{chief_reason_zh}"
+            await orch._set_node("risk", NodeStatus.BLOCKED, veto_msg, "AI 避雷否決", confidence, 0.0)
+            await orch._bus.emit(
+                FeedEvent(
+                    id=new_id("evt"),
+                    timestamp=utc_now_iso(),
+                    type="STEP_BLOCKED",
+                    market=MarketType.CEX,
+                    tag="AI 避雷否決",
+                    message=veto_msg,
+                    node_id="risk",
+                    status=NodeStatus.BLOCKED,
+                    token_cost=0.0,
+                    data={},
+                ),
+                persist=True,
+            )
+            return
+
+        size_usd = (
+            max(snapshot.min_notional_usd, round(base_size_usd * 0.5, 2))
+            if verdict == "REDUCE_HALF"
+            else round(base_size_usd, 2)
+        )
+        stop_loss = quant_sig.stop_loss
+        take_profit = quant_sig.take_profit
+        trade_side = quant_sig.side
+
+        # 4. Pure-Python Deterministic RiskManager
         open_positions = await orch._broker.list_open_positions()
         balance, initial_balance, daily_cost = await orch._db.get_account_state()
         equity = await orch._broker.compute_equity()
@@ -413,9 +394,9 @@ async def run_cex_symbol_cycle(orch: LiveCexOrchestrator, symbol: str, force: bo
 
         await orch._set_node("risk", NodeStatus.PASSED, risk.reason, "風控通過", None, 0.0)
 
-        # 5. Execution Gate (Ticket Mode vs Auto Paper Mode)
+        # 5. Execution Gate (Ticket Mode vs Auto Mode)
         client_order_id = new_id("ord")
-        title = f"{venue_label} {symbol} ({decision.action})"
+        title = f"{venue_label} {symbol} [{quant_sig.strategy_id}]"
         if orch.execution_mode == ExecutionMode.TICKET:
             ticket = ExecutionTicket(
                 id=new_id("tkt"),
@@ -428,19 +409,19 @@ async def run_cex_symbol_cycle(orch: LiveCexOrchestrator, symbol: str, force: bo
                 size_usd=size_usd,
                 stop_loss=stop_loss,
                 take_profit=take_profit,
-                confidence=decision.confidence,
-                bull_summary=bull_res.parsed.argument_zh,
-                bear_summary=bear_res.parsed.argument_zh,
-                chief_reason=decision.reason_zh,
+                confidence=confidence,
+                bull_summary=bull_zh,
+                bear_summary=bear_zh,
+                chief_reason=chief_reason_zh,
                 status=TicketStatus.PENDING,
                 created_at=utc_now_iso(),
             )
             await orch._set_node(
-                "gate", NodeStatus.RUNNING, f"已產生工單 {ticket.id}，等待人工核准...", "待審工單", decision.confidence, 0.0
+                "gate", NodeStatus.RUNNING, f"已產生量化工單 {ticket.id}，等待人工核准...", "待審工單", confidence, 0.0
             )
             await orch._broker.create_ticket(ticket)
             await orch._notifier.send(
-                f"[待審工單] {title} ${size_usd:.0f} @ ${snapshot.price:,.2f} (SL {stop_loss} / TP {take_profit})"
+                f"[待審量化工單] {title} ${size_usd:.0f} @ ${snapshot.price:,.2f} (SL {stop_loss} / TP {take_profit})"
             )
         else:
             order = OrderRequest(
@@ -453,12 +434,12 @@ async def run_cex_symbol_cycle(orch: LiveCexOrchestrator, symbol: str, force: bo
                 size_usd=size_usd,
                 stop_loss=stop_loss,
                 take_profit=take_profit,
-                reason=decision.reason_zh,
+                reason=chief_reason_zh,
             )
             await orch._broker.place_order(order)
             await orch._set_node(
-                "gate", NodeStatus.PASSED, f"自動模擬成交：{symbol} ${size_usd:.0f} @ ${snapshot.price:,.2f}", "自動成交", decision.confidence, 0.0
+                "gate", NodeStatus.PASSED, f"量化自動成交：{symbol} ${size_usd:.0f} @ ${snapshot.price:,.2f}", "自動成交", confidence, 0.0
             )
             await orch._notifier.send(
-                f"[自動模擬成交] {title} ${size_usd:.0f} @ ${snapshot.price:,.2f}"
+                f"[量化自動成交] {title} ${size_usd:.0f} @ ${snapshot.price:,.2f}"
             )
